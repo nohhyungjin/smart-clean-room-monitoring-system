@@ -9,6 +9,9 @@ import random
 import logging
 import os
 
+from database import DatabaseManager
+from sensor_simulator import SimulatedSensorReader
+
 app = Flask(__name__)
 app.config['SECRET_KEY'] = 'sensor-dashboard-secret'
 socketio = SocketIO(app, cors_allowed_origins="*")
@@ -20,189 +23,9 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# MySQL 데이터베이스 설정
-DB_CONFIG = {
-    'host': os.getenv('DB_HOST', 'localhost'),
-    'user': os.getenv('DB_USER', 'root'),
-    'password': os.getenv('DB_PASSWORD', '1234'),
-    'database': os.getenv('DB_NAME', 'cleanroom'),
-    'charset': 'utf8mb4',
-    'autocommit': True
-}
-
-class DatabaseManager:
-    def __init__(self):
-        self.connection = None
-        self.connection_pool = mysql.connector.pooling.MySQLConnectionPool(
-            pool_name="sensor_pool",
-            pool_size=5,
-            pool_reset_session=True,
-            **DB_CONFIG
-        )
-    
-    def get_connection(self):
-        """커넥션 풀에서 연결 가져오기"""
-        try:
-            return self.connection_pool.get_connection()
-        except mysql.connector.Error as e:
-            logger.error(f"데이터베이스 연결 풀 오류: {e}")
-            return None
-    
-    def execute_query(self, query, params=None):
-        connection = None
-        try:
-            connection = self.get_connection()
-            if not connection:
-                return None
-            
-            cursor = connection.cursor(dictionary=True)
-            cursor.execute(query, params)
-            
-            if query.strip().upper().startswith('SELECT'):
-                result = cursor.fetchall()
-            else:
-                connection.commit()
-                result = cursor.rowcount
-            
-            cursor.close()
-            return result
-            
-        except mysql.connector.Error as e:
-            logger.error(f"쿼리 실행 오류: {e}")
-            return None
-        finally:
-            if connection and connection.is_connected():
-                connection.close()
-    
-    def insert_sensor_data(self, data):
-        query = """
-        INSERT INTO sensor_data 
-        (co2_ppm, temperature, humidity, pm1_0, pm2_5, pm10, pressure, altitude, status)
-        VALUES (%(co2_ppm)s, %(temperature)s, %(humidity)s, %(pm1_0)s, 
-                %(pm2_5)s, %(pm10)s, %(pressure)s, %(altitude)s, %(status)s)
-        """
-        result = self.execute_query(query, data)
-        if result:
-            logger.info(f"센서 데이터 저장 완료: CO2={data['co2_ppm']:.1f}ppm, 온도={data['temperature']:.1f}°C")
-        return result
-    
-    def get_latest_data(self):
-        query = "SELECT * FROM sensor_data ORDER BY timestamp DESC LIMIT 1"
-        result = self.execute_query(query)
-        return result[0] if result else None
-    
-    def get_recent_data(self, hours=24):
-        query = """
-        SELECT * FROM sensor_data 
-        WHERE timestamp >= %s 
-        ORDER BY timestamp DESC 
-        LIMIT 100
-        """
-        start_time = datetime.now() - timedelta(hours=hours)
-        return self.execute_query(query, (start_time,))
-    
-    def get_all_data(self, limit=100):
-        """모든 데이터 가져오기 (테스트용)"""
-        query = "SELECT * FROM sensor_data ORDER BY timestamp DESC LIMIT %s"
-        return self.execute_query(query, (limit,))
-    
-    def get_stats(self):
-        """데이터베이스 통계"""
-        try:
-            total_query = "SELECT COUNT(*) as count FROM sensor_data"
-            total_result = self.execute_query(total_query)
-            total_records = total_result[0]['count'] if total_result else 0
-            
-            latest = self.get_latest_data()
-            
-            oldest_query = "SELECT * FROM sensor_data ORDER BY timestamp ASC LIMIT 1"
-            oldest_result = self.execute_query(oldest_query)
-            oldest = oldest_result[0] if oldest_result else None
-            
-            return {
-                'total_records': total_records,
-                'latest': latest,
-                'oldest': oldest
-            }
-        except Exception as e:
-            logger.error(f"통계 조회 오류: {e}")
-            return None
-
 # 전역 객체
 db = DatabaseManager()
-
-class SimulatedSensorReader:
-    def __init__(self):
-        self.running = False
-        self.base_values = {
-            'co2_ppm': 450,
-            'temperature': 23.5,
-            'humidity': 50,
-            'pm1_0': 15,
-            'pm2_5': 18,
-            'pm10': 22,
-            'pressure': 1013,
-            'altitude': 126
-        }
-    
-    def generate_realistic_data(self):
-        """더 현실적인 시뮬레이션 데이터 생성"""
-        # 기준값에서 약간의 변화 추가
-        data = {}
-        for key, base_val in self.base_values.items():
-            if key == 'co2_ppm':
-                variation = random.uniform(-20, 30)
-            elif key == 'temperature':
-                variation = random.uniform(-1.5, 2.0)
-            elif key == 'humidity':
-                variation = random.uniform(-8, 12)
-            elif key in ['pm1_0', 'pm2_5', 'pm10']:
-                variation = random.uniform(-5, 8)
-            elif key == 'pressure':
-                variation = random.uniform(-3, 3)
-            else:  # altitude
-                variation = random.uniform(-2, 2)
-            
-            data[key] = round(base_val + variation, 1)
-        
-        # 때때로 이상값 생성 (알림 테스트용)
-        if random.random() < 0.1:  # 10% 확률
-            anomaly_type = random.choice(['co2', 'temp', 'humidity', 'pm'])
-            if anomaly_type == 'co2':
-                data['co2_ppm'] = random.uniform(520, 600)
-            elif anomaly_type == 'temp':
-                data['temperature'] = random.choice([18.5, 27.5])
-            elif anomaly_type == 'humidity':
-                data['humidity'] = random.choice([35, 70])
-            elif anomaly_type == 'pm':
-                data['pm2_5'] = random.uniform(40, 60)
-        
-        data['status'] = 'normal'
-        return data
-    
-    def start_reading(self):
-        self.running = True
-        logger.info("🤖 시뮬레이션 모드 시작 - 60초마다 새 데이터 생성")
-        
-        while self.running:
-            data = self.generate_realistic_data()
-            
-            # 데이터베이스에 저장
-            if db.insert_sensor_data(data):
-                # 웹소켓으로 실시간 전송
-                latest = db.get_latest_data()
-                if latest:
-                    formatted_data = format_sensor_data(latest)
-                    socketio.emit('new_sensor_data', formatted_data)
-                    logger.info(f"실시간 데이터 전송: {formatted_data['timestamp']}")
-            
-            time.sleep(60)  # 60초마다 데이터 생성
-    
-    def stop_reading(self):
-        self.running = False
-        logger.info("시뮬레이션 모드 종료")
-
-sim_reader = SimulatedSensorReader()
+sim_reader = SimulatedSensorReader(db, socketio)
 
 def format_sensor_data(data):
     """센서 데이터를 웹 형태로 변환"""
@@ -344,7 +167,7 @@ def get_range_data():
             ORDER BY timestamp ASC
             LIMIT 10000
         """
-        rows = db.execute_query(query, (start_date, end_date))  # <-- 여기! db로 변경
+        rows = db.execute_query(query, (start_date, end_date))
 
         if not rows:
             return jsonify({"success": True, "count": 0, "data": []})
@@ -360,8 +183,6 @@ def get_range_data():
     except Exception as e:
         logger.error(f"Error in /api/range: {e}")
         return jsonify({"success": False, "error": str(e)}), 500
-
-
 
 # WebSocket 이벤트
 @socketio.on('connect')
@@ -466,9 +287,9 @@ if __name__ == '__main__':
     except Exception as e:
         logger.error(f"❌ MySQL 연결 실패: {e}")
         print("데이터베이스 설정을 확인해주세요:")
-        print(f"  - 호스트: {DB_CONFIG['host']}")
-        print(f"  - 사용자: {DB_CONFIG['user']}")
-        print(f"  - 데이터베이스: {DB_CONFIG['database']}")
+        print(f"  - 호스트: {db.DB_CONFIG['host']}")
+        print(f"  - 사용자: {db.DB_CONFIG['user']}")
+        print(f"  - 데이터베이스: {db.DB_CONFIG['database']}")
         exit(1)
     
     # 기존 데이터 확인
