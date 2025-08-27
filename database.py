@@ -1,20 +1,12 @@
 import mysql.connector
 import logging
-import os
 from datetime import datetime, timedelta
+from config import Config
 
 # 로거 설정
 logger = logging.getLogger(__name__)
 
-# MySQL 데이터베이스 설정
-DB_CONFIG = {
-    'host': os.getenv('DB_HOST', 'localhost'),
-    'user': os.getenv('DB_USER', 'root'),
-    'password': os.getenv('DB_PASSWORD', '1234'),
-    'database': os.getenv('DB_NAME', 'cleanroom'),
-    'charset': 'utf8mb4',
-    'autocommit': True
-}
+DB_CONFIG = Config.DB_CONFIG
 
 class DatabaseManager:
     def __init__(self):
@@ -26,6 +18,9 @@ class DatabaseManager:
             **DB_CONFIG
         )
         self.DB_CONFIG = DB_CONFIG
+        # 취약한 기본 비밀번호 경고
+        if self.DB_CONFIG.get('password') in (None, '', '1234', 'password'):
+            logger.warning("비밀번호가 안전하지 않은 기본값으로 설정되어 있습니다. 환경변수 DB_PASSWORD를 설정하세요.")
     
     def get_connection(self):
         """커넥션 풀에서 연결 가져오기"""

@@ -1,31 +1,40 @@
 from flask import Flask, render_template, jsonify, request
 from flask_socketio import SocketIO, emit
-import mysql.connector
-import json
-from datetime import datetime, timedelta
+from datetime import datetime
 import threading
-import time
-import random
 import logging
 import os
 
 from database import DatabaseManager
 from sensor_simulator import SimulatedSensorReader
+from config import Config
 
 app = Flask(__name__)
-app.config['SECRET_KEY'] = 'sensor-dashboard-secret'
-socketio = SocketIO(app, cors_allowed_origins="*")
+app.config.from_object(Config)
 
-# 로깅 설정
+# Socket.IO CORS 제한: 환경변수 CORS_ALLOWED_ORIGINS (콤마 구분) 사용, 미설정 시 동일 출처만 허용
+cors_env = os.getenv('CORS_ALLOWED_ORIGINS')
+if cors_env:
+    allowed_origins = [o.strip() for o in cors_env.split(',') if o.strip()]
+else:
+    allowed_origins = None  # None이면 동일 출처만 허용
+
+socketio = SocketIO(app, cors_allowed_origins=allowed_origins)
+
+# 로깅 설정 (config 사용)
 logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    level=getattr(logging, str(Config.LOG_LEVEL).upper(), logging.INFO),
+    format=Config.LOG_FORMAT
 )
 logger = logging.getLogger(__name__)
 
 # 전역 객체
 db = DatabaseManager()
 sim_reader = SimulatedSensorReader(db, socketio)
+
+# 취약한 기본 SECRET_KEY 경고
+if app.config.get('SECRET_KEY') in (None, '', 'sensor-dashboard-secret'):
+    logger.warning('SECRET_KEY가 기본값으로 설정되어 있습니다. 안전한 랜덤 값으로 환경변수 SECRET_KEY를 설정하세요.')
 
 def format_sensor_data(data):
     """센서 데이터를 웹 형태로 변환"""
@@ -271,6 +280,18 @@ def health_check():
             'timestamp': datetime.now().isoformat()
         }), 500
 
+# 공통 보안 헤더 추가
+@app.after_request
+def set_security_headers(response):
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['X-Frame-Options'] = 'DENY'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    response.headers['Permissions-Policy'] = 'geolocation=(), microphone=(), camera=()'
+    # 개발 환경 호환을 위해 HSTS는 HTTPS 연결일 때만 설정
+    if request.is_secure:
+        response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
+    return response
+
 if __name__ == '__main__':
     print("\n" + "="*60)
     print("🏭 스마트 클린룸 모니터링 시스템 v2.0")
@@ -312,7 +333,7 @@ if __name__ == '__main__':
     
     # 웹 서버 시작
     try:
-        socketio.run(app, debug=False, host='0.0.0.0', port=5000, log_output=False)
+        socketio.run(app, debug=Config.DEBUG, host=Config.HOST, port=Config.PORT)
     except KeyboardInterrupt:
         logger.info("\n🛑 서버 종료 중...")
         sim_reader.stop_reading()

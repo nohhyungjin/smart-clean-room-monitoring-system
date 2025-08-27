@@ -3,6 +3,23 @@ const socket = io();
 let realtimeMode = true;
 let sensorChart;
 
+// EWMA 설정 및 유틸리티
+const EWMA_ALPHA = 0.3; // 0~1 사이, 클수록 최근값에 민감
+function computeEwma(values, alpha) {
+  const out = [];
+  let prev;
+  for (let i = 0; i < values.length; i++) {
+    const x = values[i];
+    if (prev === undefined) {
+      prev = x;
+    } else {
+      prev = alpha * x + (1 - alpha) * prev;
+    }
+    out.push(prev);
+  }
+  return out;
+}
+
 // 차트 초기화
 function initChart() {
   const ctx = document.getElementById("sensorChart").getContext("2d");
@@ -47,6 +64,16 @@ function initChart() {
           backgroundColor: "rgba(150, 206, 180, 0.1)",
           tension: 0.4,
           yAxisID: "y2",
+        },
+        {
+          label: "CO₂ EWMA (ppm)",
+          data: [],
+          borderColor: "#c44569",
+          backgroundColor: "rgba(0,0,0,0)",
+          borderDash: [6, 4],
+          pointRadius: 0,
+          tension: 0.2,
+          yAxisID: "y",
         },
       ],
     },
@@ -215,6 +242,14 @@ function updateChart(data) {
   sensorChart.data.datasets[2].data.push(data.humidity || 0);
   sensorChart.data.datasets[3].data.push(data.pm2_5 || 0);
 
+  // EWMA 업데이트 (dataset[4])
+  const co2Data = sensorChart.data.datasets[0].data;
+  const ewmaData = sensorChart.data.datasets[4].data;
+  const lastEwma = ewmaData.length > 0 ? ewmaData[ewmaData.length - 1] : undefined;
+  const x = co2Data[co2Data.length - 1];
+  const newEwma = lastEwma === undefined ? x : (EWMA_ALPHA * x + (1 - EWMA_ALPHA) * lastEwma);
+  ewmaData.push(newEwma);
+
   sensorChart.update("none");
 }
 
@@ -284,6 +319,10 @@ async function fetchRecentData() {
         sensorChart.data.datasets[2].data.push(item.humidity || 0);
         sensorChart.data.datasets[3].data.push(item.pm2_5 || 0);
       });
+
+      // CO₂ EWMA 계산 및 반영
+      const ewma = computeEwma(sensorChart.data.datasets[0].data, EWMA_ALPHA);
+      sensorChart.data.datasets[4].data = ewma;
 
       sensorChart.update("none");
 
@@ -401,6 +440,10 @@ async function loadRangeData() {
       sensorChart.data.datasets[2].data.push(item.humidity || 0);
       sensorChart.data.datasets[3].data.push(item.pm2_5 || 0);
     });
+
+    // CO₂ EWMA 계산 및 반영
+    const ewma = computeEwma(sensorChart.data.datasets[0].data, EWMA_ALPHA);
+    sensorChart.data.datasets[4].data = ewma;
 
     sensorChart.update();
 
